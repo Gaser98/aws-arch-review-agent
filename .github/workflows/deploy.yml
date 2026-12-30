@@ -1,0 +1,140 @@
+name: Deploy or destroy review service
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Deploy or destroy the review service
+        type: choice
+        required: true
+        default: deploy
+        options:
+          - deploy
+          - destroy
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: review-service-infra
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  TF_STATE_KEY: aws-arch-review-agent/service/terraform.tfstate
+  API_URL_PARAMETER: /gaser-portfolio/aws-arch-review-agent/api-url
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: arch-review-${{ inputs.action }}
+
+      - name: Mask AWS account identifiers in logs
+        run: |
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::$account_id"
+          echo "::add-mask::${{ vars.AWS_ROLE_ARN }}"
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - name: Set up Python
+        if: inputs.action == 'deploy'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Lambda package
+        if: inputs.action == 'deploy'
+        run: |
+          pip install uv
+          ./scripts/build_lambda.sh
+
+      - name: Terraform init (S3 remote state, native lockfile)
+        working-directory: infra
+        run: |
+          # Keep local runs on local state; CI opts into the shared S3 backend via an override file.
+          printf 'terraform {\n  backend "s3" {}\n}\n' > backend_override.tf
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=$TF_STATE_KEY" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
+
+      - name: Terraform apply
+        if: inputs.action == 'deploy'
+        working-directory: infra
+        run: terraform apply -input=false -auto-approve
+
+      - name: Smoke test deployed API
+        if: inputs.action == 'deploy'
+        run: |
+          cd infra
+          api_url="$(terraform output -raw api_endpoint)"
+          cd ..
+          healthy=false
+          for i in $(seq 1 10); do
+            if curl -fsS "${api_url%/}/health"; then healthy=true; break; fi
+            sleep 3
+          done
+          echo
+          if [ "$healthy" != "true" ]; then echo "Health check failed"; exit 1; fi
+          pip install -e . >/dev/null
+          code=0
+          start=$(date +%s%3N)
+          arch-review eval/stacks/01-insecure-web-app --mode remote --api-url "$api_url" \
+            --format markdown --output smoke-report.md --fail-on CRITICAL || code=$?
+          end=$(date +%s%3N)
+          echo "Smoke review exit code: $code (1 means CRITICAL findings detected, which is expected)"
+          echo "Smoke review wall time: $((end - start)) ms"
+          if [ "$code" -ne 1 ]; then
+            echo "Expected the insecure sample stack to trip the CRITICAL gate."
+            exit 1
+          fi
+          aws ssm put-parameter --name "$API_URL_PARAMETER" --type String --overwrite \
+            --value "$api_url" >/dev/null
+          {
+            echo "## Deploy succeeded"
+            echo
+            echo "- Health check passed"
+            echo "- Smoke review of \`eval/stacks/01-insecure-web-app\` exited 1 (CRITICAL gate) in $((end - start)) ms"
+            echo "- API URL published to SSM \`$API_URL_PARAMETER\` for PR reviews"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Terraform destroy
+        if: inputs.action == 'destroy'
+        working-directory: infra
+        run: |
+          # The Lambda package is not needed to destroy, but the resource references the file hash.
+          [ -f lambda_package.zip ] || echo "placeholder" > lambda_package.zip
+          terraform destroy -input=false -auto-approve
+
+      - name: Remove published API URL and list leftovers
+        if: inputs.action == 'destroy'
+        run: |
+          aws ssm delete-parameter --name "$API_URL_PARAMETER" || true
+          remaining="$(aws resourcegroupstaggingapi get-resources --region "$AWS_REGION" \
+            --tag-filters Key=Project,Values=aws-arch-review-agent \
+            --query 'ResourceTagMappingList[].ResourceARN' --output text)"
+          echo "Tagged resources still present (bootstrap resources are expected):"
+          echo "$remaining" | tr '\t' '\n'
+          {
+            echo "## Destroy finished"
+            echo
+            echo "Remaining resources tagged Project=aws-arch-review-agent (the OIDC/state bootstrap is expected to remain):"
+            echo "$remaining" | tr '\t' '\n'
+          } >> "$GITHUB_STEP_SUMMARY"

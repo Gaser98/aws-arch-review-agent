@@ -20,3 +20,11 @@ infra/tfplan
 # Local / env
 .env
 .DS_Store
+
+# CI-generated remote backend override and bootstrap state
+infra/backend_override.tf
+infra/bootstrap-github-oidc/.terraform/
+infra/bootstrap-github-oidc/terraform.tfstate
+infra/bootstrap-github-oidc/terraform.tfstate.backup
+infra/bootstrap-github-oidc/tfplan
+infra/bootstrap-github-oidc/.terraform.lock.hcl

@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  id-token: write # GitHub OIDC -> AWS role, no stored AWS keys
+
+concurrency:
+  group: arch-review-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-east-1
+  API_URL_PARAMETER: /gaser-portfolio/aws-arch-review-agent/api-url
 
 jobs:
   well-architected-review:
@@ -15,6 +24,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: arch-review-pr-${{ github.event.pull_request.number }}
+
+      - name: Mask AWS account identifiers in logs
+        run: |
+          account_id="$(aws sts get-caller-identity --query Account --output text)"
+          echo "::add-mask::$account_id"
+          echo "::add-mask::${{ vars.AWS_ROLE_ARN }}"
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -24,22 +48,81 @@ jobs:
       - name: Install arch-review CLI
         run: pip install -e .
 
+      - name: Find changed Terraform directories
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --name-only --diff-filter=d "$BASE_SHA"...HEAD -- '*.tf' \
+            | xargs -r -n1 dirname | sort -u > changed-dirs.txt
+          echo "Changed Terraform directories:"
+          cat changed-dirs.txt
+
+      - name: Resolve review target
+        id: target
+        run: |
+          # Prefer the deployed review service (published to SSM by the deploy workflow).
+          # If it is not deployed, run the same hybrid engine on the runner with Bedrock via OIDC.
+          api_url="$(aws ssm get-parameter --name "$API_URL_PARAMETER" --query Parameter.Value --output text 2>/dev/null || true)"
+          if [ -n "$api_url" ] && curl -fsS --max-time 10 "${api_url%/}/health" >/dev/null; then
+            echo "mode=remote" >> "$GITHUB_OUTPUT"
+            echo "api_url=$api_url" >> "$GITHUB_OUTPUT"
+            echo "Review target: deployed AWS service (remote mode)"
+          else
+            echo "mode=hybrid" >> "$GITHUB_OUTPUT"
+            echo "Review target: hybrid engine on the runner, Bedrock via OIDC"
+          fi
+
       - name: Run Well-Architected review
         id: review
         env:
-          ARCH_REVIEW_API_URL: ${{ secrets.ARCH_REVIEW_API_URL }}
+          MODE: ${{ steps.target.outputs.mode }}
+          API_URL: ${{ steps.target.outputs.api_url }}
         run: |
           set +e
-          if [ -n "$ARCH_REVIEW_API_URL" ]; then
-            arch-review infra --mode remote --api-url "$ARCH_REVIEW_API_URL" --format markdown --output review-report.md --fail-on CRITICAL
-          else
-            arch-review infra --mode static --format markdown --output review-report.md --fail-on CRITICAL
+          overall=0
+          : > review-report.md
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          while IFS= read -r dir; do
+            [ -z "$dir" ] && continue
+            start=$(date +%s%3N)
+            if [ "$MODE" = "remote" ]; then
+              arch-review "$dir" --mode remote --api-url "$API_URL" --format markdown --output report-part.md --fail-on CRITICAL
+            else
+              arch-review "$dir" --mode hybrid --format markdown --output report-part.md --fail-on CRITICAL
+            fi
+            code=$?
+            end=$(date +%s%3N)
+            echo "Reviewed \`$dir\` in $((end - start)) ms (exit $code)"
+            if [ "$code" -ne 0 ]; then overall=1; fi
+            if [ "$code" -gt 1 ]; then overall=2; fi
+            {
+              echo "<!-- dir: $dir, exit: $code, wall_ms: $((end - start)) -->"
+              cat report-part.md 2>/dev/null || echo "Review of \`$dir\` failed to generate a report."
+              echo
+            } >> review-report.md
+          done < changed-dirs.txt
+          if [ ! -s changed-dirs.txt ]; then
+            echo "No Terraform directories to review." >> review-report.md
           fi
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          echo "exit_code=$overall" >> "$GITHUB_OUTPUT"
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## AWS Well-Architected review"
+            echo
+            echo "Review engine: \`${{ steps.review.outputs.mode }}\`"
+            echo
+            cat review-report.md
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Post review comment on PR
         if: always()
         uses: actions/github-script@v7
+        env:
+          MODE: ${{ steps.review.outputs.mode }}
         with:
           script: |
             const fs = require("fs");
@@ -47,7 +130,7 @@ jobs:
               ? fs.readFileSync("review-report.md", "utf8")
               : "Architecture review failed to generate a report.";
             const marker = "<!-- aws-arch-review-agent -->";
-            const commentBody = marker + "\n" + body;
+            const commentBody = marker + "\n_Review engine: \`" + (process.env.MODE || "unknown") + "\`. Gate: fail on CRITICAL._\n\n" + body;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -71,7 +154,7 @@ jobs:
             }
 
       - name: Enforce CRITICAL finding gate
-        if: steps.review.outputs.exit_code != '0'
+        if: always() && steps.review.outputs.exit_code != '0'
         run: |
-          echo "Review detected CRITICAL findings; failing PR check."
+          echo "Review failed or detected CRITICAL findings (exit ${{ steps.review.outputs.exit_code }}); failing PR check."
           exit 1
