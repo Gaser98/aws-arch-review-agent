@@ -1,0 +1,222 @@
+{
+  "description": "Seeded Well-Architected issues across 5 generic Terraform stacks (18 static-detectable + 3 architectural LLM-detectable + 1 clean baseline).",
+  "stacks": {
+    "01-insecure-web-app": [
+      {
+        "id": "GT-01",
+        "rule_id": "SEC-001",
+        "resource": "aws_security_group.web_sg",
+        "keywords": [
+          "ssh",
+          "22",
+          "0.0.0.0/0"
+        ]
+      },
+      {
+        "id": "GT-02",
+        "rule_id": "SEC-002",
+        "resource": "aws_s3_bucket.assets",
+        "keywords": [
+          "public",
+          "access block",
+          "acl"
+        ]
+      },
+      {
+        "id": "GT-03",
+        "rule_id": "SEC-003",
+        "resource": "aws_s3_bucket.assets",
+        "keywords": [
+          "encrypt",
+          "sse"
+        ]
+      },
+      {
+        "id": "GT-04",
+        "rule_id": "SEC-004",
+        "resource": "aws_instance.web",
+        "keywords": [
+          "encrypt",
+          "ebs",
+          "root"
+        ]
+      },
+      {
+        "id": "GT-05",
+        "rule_id": "SEC-005",
+        "resource": "aws_instance.web",
+        "keywords": [
+          "imdsv2",
+          "metadata",
+          "http_tokens"
+        ]
+      },
+      {
+        "id": "GT-06",
+        "rule_id": "OPS-002",
+        "resource": "aws_vpc.main",
+        "keywords": [
+          "flow log"
+        ]
+      }
+    ],
+    "02-fragile-rds-backend": [
+      {
+        "id": "GT-07",
+        "rule_id": "SEC-006",
+        "resource": "aws_db_instance.orders",
+        "keywords": [
+          "public"
+        ]
+      },
+      {
+        "id": "GT-08",
+        "rule_id": "SEC-007",
+        "resource": "aws_db_instance.orders",
+        "keywords": [
+          "encrypt"
+        ]
+      },
+      {
+        "id": "GT-09",
+        "rule_id": "SEC-008",
+        "resource": "aws_db_instance.orders",
+        "keywords": [
+          "password",
+          "hardcoded",
+          "credential"
+        ]
+      },
+      {
+        "id": "GT-10",
+        "rule_id": "REL-001",
+        "resource": "aws_db_instance.orders",
+        "keywords": [
+          "multi_az",
+          "single-az",
+          "failover"
+        ]
+      },
+      {
+        "id": "GT-11",
+        "rule_id": "REL-002",
+        "resource": "aws_db_instance.orders",
+        "keywords": [
+          "backup"
+        ]
+      },
+      {
+        "id": "GT-12",
+        "rule_id": "REL-003",
+        "resource": "aws_db_instance.orders",
+        "keywords": [
+          "deletion_protection",
+          "deletion protection"
+        ]
+      }
+    ],
+    "03-overprovisioned-compute": [
+      {
+        "id": "GT-13",
+        "rule_id": "COST-001",
+        "resource": "aws_instance.analytics",
+        "keywords": [
+          "over-sized",
+          "oversized",
+          "m5.8xlarge",
+          "right-size"
+        ]
+      },
+      {
+        "id": "GT-14",
+        "rule_id": "PERF-001",
+        "resource": "aws_ebs_volume.scratch",
+        "keywords": [
+          "gp2",
+          "gp3"
+        ]
+      },
+      {
+        "id": "GT-15",
+        "rule_id": "SEC-004",
+        "resource": "aws_ebs_volume.scratch",
+        "keywords": [
+          "encrypt"
+        ]
+      },
+      {
+        "id": "GT-16",
+        "rule_id": "OPS-001",
+        "resource": "aws_cloudwatch_log_group.app_logs",
+        "keywords": [
+          "retention"
+        ]
+      },
+      {
+        "id": "GT-17",
+        "rule_id": null,
+        "resource": "aws_s3_bucket.archive",
+        "keywords": [
+          "lifecycle",
+          "glacier",
+          "expiration",
+          "tiering"
+        ]
+      }
+    ],
+    "04-iam-and-serverless-risks": [
+      {
+        "id": "GT-18",
+        "rule_id": "SEC-009",
+        "resource": "aws_iam_role_policy.worker_admin",
+        "keywords": [
+          "wildcard",
+          "*:*",
+          "least privilege",
+          "admin"
+        ]
+      },
+      {
+        "id": "GT-19",
+        "rule_id": "REL-004",
+        "resource": "aws_lambda_function.processor",
+        "keywords": [
+          "dlq",
+          "dead letter",
+          "dead_letter"
+        ]
+      },
+      {
+        "id": "GT-20",
+        "rule_id": "SEC-010",
+        "resource": "aws_sqs_queue.events",
+        "keywords": [
+          "kms",
+          "encrypt",
+          "sse"
+        ]
+      },
+      {
+        "id": "GT-21",
+        "rule_id": null,
+        "resource": "aws_lambda_function.processor",
+        "keywords": [
+          "x-ray",
+          "xray",
+          "tracing"
+        ]
+      },
+      {
+        "id": "GT-22",
+        "rule_id": null,
+        "resource": "aws_apigatewayv2_stage.prod",
+        "keywords": [
+          "throttl",
+          "access log",
+          "logging"
+        ]
+      }
+    ],
+    "05-well-architected-baseline": []
+  }
+}

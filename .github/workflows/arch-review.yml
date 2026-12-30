@@ -1,0 +1,77 @@
+name: AWS Architecture Review
+
+on:
+  pull_request:
+    paths:
+      - "**/*.tf"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  well-architected-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install arch-review CLI
+        run: pip install -e .
+
+      - name: Run Well-Architected review
+        id: review
+        env:
+          ARCH_REVIEW_API_URL: ${{ secrets.ARCH_REVIEW_API_URL }}
+        run: |
+          set +e
+          if [ -n "$ARCH_REVIEW_API_URL" ]; then
+            arch-review infra --mode remote --api-url "$ARCH_REVIEW_API_URL" --format markdown --output review-report.md --fail-on CRITICAL
+          else
+            arch-review infra --mode static --format markdown --output review-report.md --fail-on CRITICAL
+          fi
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Post review comment on PR
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const body = fs.existsSync("review-report.md")
+              ? fs.readFileSync("review-report.md", "utf8")
+              : "Architecture review failed to generate a report.";
+            const marker = "<!-- aws-arch-review-agent -->";
+            const commentBody = marker + "\n" + body;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: commentBody,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: commentBody,
+              });
+            }
+
+      - name: Enforce CRITICAL finding gate
+        if: steps.review.outputs.exit_code != '0'
+        run: |
+          echo "Review detected CRITICAL findings; failing PR check."
+          exit 1
