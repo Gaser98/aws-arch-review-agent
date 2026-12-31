@@ -162,11 +162,25 @@ All numbers below come directly from running `eval/run_eval.py` against the live
 - **AWS Serverless Infrastructure (Lambda 512 MB arm64 + API Gateway HTTP API v2 + S3 + CloudWatch):** Negligible at low volume (<$0.01 for 15–20 invocations; falls within AWS Free Tier / micro-cent billing).
 - **Total measured AWS spend for build, 2 evaluation runs, CLI verification, and teardown:** **~$0.03** (well under the $5 budget cap).
 
+## CI/CD (verified on GitHub)
+
+Verified on GitHub-hosted runners on 2026-12-31 (Cairo time, UTC+2). Workflows assume the IAM role `gaser-portfolio-github-actions` through GitHub OIDC, so no AWS access keys are stored in GitHub. The role ARN is stored as the repository **secret** `AWS_ROLE_ARN` (moved from a repository variable so GitHub masks it in logs), and each job also masks the account ID right after assuming the role. The role trusts only `aws-arch-review-agent`, `telecom-ops-copilot` and `eks-gitops-platform`, and its inline policies are scoped per project (`infra/bootstrap-github-oidc/`).
+
+| Run | Trigger | Conclusion | Duration | What it proved |
+|---|---|---|---|---|
+| [Deploy (first attempt)](https://github.com/Gaser98/aws-arch-review-agent/actions/runs/52870533322) | `workflow_dispatch` deploy | failure | 1m 38s | Found a real gap: API Gateway access logging needs `logs:CreateLogDelivery` and related delivery permissions, which the CI role lacked. Added to the bootstrap policy. |
+| [Deploy](https://github.com/Gaser98/aws-arch-review-agent/actions/runs/52871281057) | `workflow_dispatch` deploy | success | 52s | Terraform applied API Gateway + Lambda + S3 from CI using the S3 remote state; `/health` passed and the smoke review of `eval/stacks/01-insecure-web-app` exited 1 (CRITICAL gate) in 12.1s; API URL published to SSM. |
+| [PR #1 review: insecure stack](https://github.com/Gaser98/aws-arch-review-agent/actions/runs/52871657101) | pull_request | **failure (expected)** | 38s | Reviewed `examples/partner-portal` through the deployed service (remote mode): 7 findings, 1 CRITICAL. The check failed at the CRITICAL gate and the bot [commented on the PR](https://github.com/Gaser98/aws-arch-review-agent/pull/1). |
+| [PR #2 review: clean stack](https://github.com/Gaser98/aws-arch-review-agent/actions/runs/52871670665) | pull_request | success | 21s | Reviewed `examples/core-platform` through the deployed service: 0 findings, check passed, bot [commented on the PR](https://github.com/Gaser98/aws-arch-review-agent/pull/2). |
+| [Destroy](https://github.com/Gaser98/aws-arch-review-agent/actions/runs/52872413618) | `workflow_dispatch` destroy | success | 31s | Terraform destroyed the service and deleted the SSM parameter; only the OIDC provider and state bucket remain. |
+
+Both demonstration PRs were closed unmerged and their branches deleted. A scan of all five run logs found no AWS account ID, access key, or role ARN in clear text.
+
 ## Limitations & Next Steps
 
 - **HCL2 module resolution:** Parses local `.tf` files directly without running `terraform plan`, so deeply nested remote modules or computed variable values are not expanded. Next step: accept `terraform show -json` plan output as an alternative input format.
 - **API authentication:** The deployed HTTP API uses rate throttling (`10 req/s`, burst `20`) without an authorizer for fast demo setup. Production deployments should add an IAM or JWT authorizer on API Gateway.
-- **GitHub Actions workflow:** `.github/workflows/arch-review.yml` is validated for YAML syntax and the underlying `arch-review` CLI step was tested locally against the deployed API (`--fail-on CRITICAL` exit codes 1 and 0 verified), though it was not executed live on GitHub Actions or via `act` (not installed in the build environment).
+- **GitHub Actions workflow:** `.github/workflows/arch-review.yml` is validated for YAML syntax and the underlying `arch-review` CLI step was tested locally against the deployed API (`--fail-on CRITICAL` exit codes 1 and 0 verified), and has since been executed live on GitHub Actions, including the deploy, the PR fail/pass gate, and destroy (see **CI/CD (verified on GitHub)**).
 - **CloudFormation support:** Currently parses Terraform (`.tf`); adding a CloudFormation YAML/JSON parser into the same `ParsedStack` abstraction is straightforward.
 
 ## Agent Notes
