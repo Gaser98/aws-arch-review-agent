@@ -35,7 +35,7 @@ jobs:
       - name: Configure AWS credentials via GitHub OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: arch-review-${{ inputs.action }}
 
@@ -43,7 +43,7 @@ jobs:
         run: |
           account_id="$(aws sts get-caller-identity --query Account --output text)"
           echo "::add-mask::$account_id"
-          echo "::add-mask::${{ vars.AWS_ROLE_ARN }}"
+          echo "::add-mask::${{ secrets.AWS_ROLE_ARN }}"
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3

@@ -13,10 +13,10 @@ variable "github_owner" {
 variable "github_repositories" {
   description = <<-EOT
     Repositories (names only, without owner) whose GitHub Actions workflows may assume the CI role.
-    Add "telecom-ops-copilot" and "eks-gitops-platform" here when those repos adopt this role.
+    telecom-ops-copilot and eks-gitops-platform use this role for their CI/CD workflows.
   EOT
   type        = list(string)
-  default     = ["aws-arch-review-agent"]
+  default     = ["aws-arch-review-agent", "telecom-ops-copilot", "eks-gitops-platform"]
 }
 
 variable "role_name" {
