@@ -87,6 +87,18 @@ data "aws_iam_policy_document" "ci" {
     resources = [local.svc_arn.logs, "${local.svc_arn.logs}:*"]
   }
 
+  # API Gateway access logging configures a CloudWatch Logs delivery on the caller's behalf.
+  statement {
+    sid    = "ApiAccessLogDelivery"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery",
+      "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy",
+      "logs:DescribeResourcePolicies",
+    ]
+    resources = ["*"]
+  }
+
   statement {
     sid       = "DescribeLogGroups"
     effect    = "Allow"
